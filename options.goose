@@ -68,11 +68,13 @@ fn parse(o: Options&, args: u8[:][:]) -> u8[>..] {
         else if a == "--size" { o.size = true; }
         else if a == "--help" { o.help = true; }
         else if a == "--recursive" {}
-        else if a == "--rate" || (a.len > 7 && a[..7] == "--rate=") {
-            if a.len == 6 && i == args.len { return str("option '--rate' requires an argument"); }
-            let wrong = o.set_rate(if a.len > 6 { a[7..] } else { args[i] });
-            if wrong.len > 0 { return wrong; }
+        else if a == "--rate" || starts_with(a, "--rate=") {
+            let arg = if a.len > 6 { a[7..] } else if i < args.len { args[i] } else {
+                return str("option '--rate' requires an argument");
+            };
             if a.len == 6 { i++; }
+            let wrong = o.set_rate(arg);
+            if wrong.len > 0 { return wrong; }
         }
         else if a[1] == '-' { return str("unrecognized option '", a, "'"); }
         else {

@@ -11,16 +11,16 @@ fn same(a: sys::FileId, b: sys::FileId) -> bool { a.dev == b.dev && a.ino == b.i
 fn id_of(path: const u8[:]) -> sys::FileId {
     var id = sys::FileId { 0, 0, 0 };
     let fd = sys::open_path(path);
-    if fd >= 0 {
-        if sys::identify(fd, id) < 0 { id = sys::FileId { 0, 0, 0 }; }
-        sys::close(fd);
-    }
+    guard fd >= 0 else { return id; }
+    defer sys::close(fd);
+    if sys::identify(fd, id) < 0 { return sys::FileId { 0, 0, 0 }; }
     return id;
 }
 
 // Whether the directory at `path` is `dir` or is somewhere inside it.
 fn is_inside(path: const u8[:], dir: sys::FileId) -> bool {
     var fd = sys::open_path(path);
+    defer if fd >= 0 { sys::close(fd); }
     var last = sys::FileId { 0, 0, 0 };
     while fd >= 0 {
         var id = sys::FileId { 0, 0, 0 };
@@ -28,11 +28,10 @@ fn is_inside(path: const u8[:], dir: sys::FileId) -> bool {
         let up = sys::open_parent(fd);
         sys::close(fd);
         fd = up;
-        if code < 0 || same(id, last) { break; }     // the parent of `/` is `/`
-        if same(id, dir) { if fd >= 0 { sys::close(fd); } return true; }
+        if code < 0 || same(id, last) { return false; }     // the parent of `/` is `/`
+        if same(id, dir) { return true; }
         last = id;
     }
-    if fd >= 0 { sys::close(fd); }
     return false;
 }
 
@@ -40,8 +39,8 @@ fn is_inside(path: const u8[:], dir: sys::FileId) -> bool {
 fn objection(parent: i32, name: const u8[:]) -> const u8[:] {
     let fd = sys::open_dir(parent, name);
     if fd >= 0 {
+        defer sys::close(fd);
         let why = directory_objection(fd);
-        sys::close(fd);
         if why.len > 0 { return why; }
     }
     // These hold for files and links too: /bin is often a symlink.

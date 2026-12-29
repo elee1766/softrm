@@ -1,1 +1,1 @@
-c_sources = ["sys.c"];
+c_headers = ["sys.h"];

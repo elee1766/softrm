@@ -1,4 +1,4 @@
-// Linux calls, bound to sys.c. Names are slices that include their NUL. A negative
+// Linux calls, inlined from sys.h. Names are slices that include their NUL. A negative
 // result is -errno.
 namespace sys;
 
@@ -24,10 +24,7 @@ extern fn raise_fd_limit() = "srm_raise_fd_limit";
 extern fn is_tty(fd: i32) -> bool = "srm_is_tty";
 extern fn path_of(fd: i32, out: u8[>..]&) = "srm_path_of";
 extern fn strerror(code: i32, out: u8[>..]&) = "srm_strerror";
+extern fn cstr_len(s: const u8[:]) -> i64 = "srm_cstr_len";
 
 // The first name in `s`, with its NUL.
-fn first_name(s: const u8[:]) -> const u8[:] {
-    var n = 0;
-    while s[n] != 0 { n++; }
-    return s[..n + 1];
-}
+fn first_name(s: const u8[:]) -> const u8[:] { s[..cstr_len(s)] }

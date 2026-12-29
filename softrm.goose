@@ -6,7 +6,7 @@
 //   remove    deletes what the events name, at the same time
 //   pace      the rate limit
 //   progress  the progress line, errors and the summary
-//   sys       Linux calls, in sys.c
+//   sys       Linux calls, inlined from sys.h
 //
 // Build: goose build softrm.goose    Test: ./test.sh
 
@@ -52,10 +52,9 @@ fn main() {
     for p in o.paths {
         let parent, name = split_target(p);
         if name.len > 0 { continue; }
-        let path = progress::path_text("", p);
         if p.len == 0 { die("cannot remove '': No such file or directory"); }
         if trim_slashes(p).len == 0 { die("it is dangerous to operate recursively on '/'"); }
-        die(str("refusing to remove '.' or '..' directory: '", path, "'"));
+        die(str("refusing to remove '.' or '..' directory: '", progress::path_text("", p), "'"));
     }
 
     sys::raise_fd_limit();         // deep trees need one descriptor per level
@@ -75,7 +74,7 @@ fn main() {
             }
             targets.push(scan::Target { fd: fd, parent: dir[..], name: named[..] });
         } else if !o.force || (fd != -sys::ENOENT && fd != -sys::ENOTDIR) {
-            display.report_failure(progress::path_text("", p), -fd);
+            display.report_failure("", p, -fd);
             errors++;
         }
     }
@@ -88,8 +87,6 @@ fn main() {
     var remover = remove::Remover { pacer: pacer, display: display, dry: o.dry, sized: o.size, errors: errors };
     remover.run();
     thread_wait(scanner);
-    var freed: u8[>..] = [];
-    if o.size { format(freed, " (", progress::size(remover.bytes), ")"); }
-    display.finish(remover.deleted, freed);
+    display.finish(remover.deleted, o.size, remover.bytes);
     exit(if remover.errors > 0 { 1 } else { 0 });
 }

@@ -1,5 +1,6 @@
 // The scanner thread: lists each target depth first and sends what it finds. It runs
 // ahead of the deleting, which gives the total for the progress bar.
+import binary;
 import os;
 import sys;
 
@@ -39,6 +40,7 @@ struct Frame { fd: i32, first: i64, next: i64 }    // `first` and `next` index `
 root struct Scanner {
     stack: Frame[>..<] = [],
     names: u8[>..<] = [],          // subdirectories still to enter, one run per frame
+    files: u8[>..<] = [],          // scratch buffer for the current directory's files
     buf: u8[>..] = [],
     top: sys::FileId = sys::FileId { 0, 0, 0 },    // the target itself
     found: i64 = 0,
@@ -54,36 +56,39 @@ fn size(e: Event..&) -> i64 {
     }
 }
 
-fn send(s: Scanner&, e: Event..&) {
+fn throttle(s: Scanner&, bytes: i64) {
     while s.waiting > MAX_WAITING { s.waiting -= qget<Consumed>().bytes; }
-    s.waiting += size(e);
-    qput(copy(e));
+    s.waiting += bytes;
 }
+
+fn send_small(s: Scanner&, e: Event..&) { s.throttle(64); qput(copy(e)); }
 
 fn send_kept(s: Scanner&, name: const u8[:], code: i32) {
     let e: Event.. = Event.Kept { name: name, code: code };
-    s.send(e);
+    s.send_small(e);
 }
 
-// Appends what is in `fd` to `files` or `s.names`. Returns the number of files or -errno.
-fn list(s: Scanner&, fd: i32, files: u8[>..]&) -> i64 {
+// Appends what is in `fd` to `s.files` or `s.names`. Returns the number of files or -errno.
+fn list(s: Scanner&, fd: i32) -> i64 {
     var count = 0;
     loop {
         let n = sys::getdents(fd, s.buf);
-        if n < 0 { return n; }
-        if n == 0 { return count; }
+        if n <= 0 { return if n < 0 { n } else { count }; }
+        let buf = s.buf[..n];
         var at = 0;
-        while at < n {
+        while at < buf.len {
             // struct linux_dirent64: ino u64, off i64, reclen u16, type u8, name
-            let size: i64 = s.buf[at + 16] + (s.buf[at + 17] as i64) * 256;
-            let kind = s.buf[at + 18];
-            let name = sys::first_name(s.buf[at + 19..at + size]);
+            assert(at >= 0 && at + 19 <= buf.len);
+            let size = binary::u16le(buf, at + 16) as i64;
+            assert(size >= 19 && at + size <= buf.len);
+            let kind = buf[at + 18];
+            let name = sys::first_name(buf[at + 19..at + size]);
             at += size;
             if name == ".\0" || name == "..\0" { continue; }
             if kind == DT_DIR || (kind == DT_UNKNOWN && sys::is_dir(fd, name) == 1) {
                 s.names.append(name);
             } else {
-                files.append(name);
+                s.files.append(name);
                 count++;
             }
         }
@@ -98,34 +103,36 @@ fn enter(s: Scanner&, parent: i32, name: const u8[:]) {
         if fd != -sys::ENOENT || s.stack.len == 0 { s.send_kept(name, -fd); }
         return;
     }
+    var close_fd = fd;
+    defer if close_fd >= 0 { sys::close(close_fd); }
     var id = sys::FileId { 0, 0, 0 };
     let code = sys::identify(fd, id);
-    if code < 0 { s.send_kept(name, -code); sys::close(fd); return; }
+    if code < 0 { s.send_kept(name, -code); return; }
     if s.stack.len == 0 { s.top = id; }
     if id.dev != s.top.dev || id.mount != s.top.mount {
         if id.ino == BTRFS_STUB && id.mount == s.top.mount {
             s.found++;
             let e: Event.. = Event.Stub { name: name };
-            s.send(e);
+            s.send_small(e);
         } else {
             s.send_kept(name, OTHER_MOUNT);
         }
-        sys::close(fd);
         return;
     }
     let first = s.names.len;
-    var files: u8[>..] = [];
-    let count = s.list(fd, files);
+    s.files.clear();
+    let count = s.list(fd);
     if count < 0 {
         s.names.resize(first);
         s.send_kept(name, (-count) as i32);
-        sys::close(fd);
         return;
     }
     s.found += 1 + count;
-    let e: Event.. = Event.Enter { id: id, name: name, count: count, files: files[..] };
-    s.send(e);
+    s.throttle(64 + name.len + s.files.len);
+    let e: Event.. = Event.Enter { id: id, name: name, count: count, files: s.files[..] };
+    qput(e);
     s.stack.push(Frame { fd: fd, first: first, next: first });
+    close_fd = -1;
 }
 
 fn walk(s: Scanner&, t: Target&) {
@@ -135,7 +142,7 @@ fn walk(s: Scanner&, t: Target&) {
         let top = s.stack[s.stack.len - 1];
         if top.next == s.names.len {
             let e: Event.. = Event.Leave;
-            s.send(e);
+            s.send_small(e);
             sys::close(top.fd);
             s.names.resize(top.first);
             s.stack.pop_n(1);
@@ -157,19 +164,19 @@ thread_fn run(targets: Target[], ignore_missing: bool) {
     s.buf.resize(65536, 0);
     for t in targets {
         let start: Event.. = Event.Start { fd: t.fd, parent: t.parent[..] };
-        s.send(start);
+        s.send_small(start);
         let is_dir = sys::is_dir(t.fd, t.name);
         if is_dir == 1 {
             s.walk(t);
         } else if is_dir == 0 {
             s.found++;
             let e: Event.. = Event.File { name: t.name[..] };
-            s.send(e);
+            s.send_small(e);
         } else if is_dir != -sys::ENOENT || !ignore_missing {
             s.send_kept(t.name, -is_dir);
         }
     }
     qput(Found { entries: s.found, done: true });
     let end: Event.. = Event.End;
-    s.send(end);
+    s.send_small(end);
 }

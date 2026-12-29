@@ -1,6 +1,6 @@
 # softrm
 
-`rm -rf` for Linux with a progress bar, optional rate limiting, and safety guards. Written in [Goose](https://github.com/aardappel/goose) with Linux syscalls in `sys.c`.
+`rm -rf` for Linux with a progress bar, optional rate limiting, and safety guards. Written in [Goose](https://github.com/aardappel/goose) with Linux syscalls inlined via `sys.h`.
 
 ## Usage
 
@@ -41,7 +41,7 @@ To remove a file whose name starts with `-`, use `softrm -- -foo` or `softrm ./-
 | `remove.goose` | Entry deletion and directory fd stack |
 | `pace.goose` | Optional `--rate=N` deletion pacer |
 | `progress.goose` | Confirmation prompt, progress bar, errors, and summary |
-| `sys.goose`, `sys.c` | Linux syscall wrappers (`openat`, `getdents64`, `statx`, `unlinkat`) |
+| `sys.goose`, `sys.h` | Inlined Linux syscall wrappers (`openat`, `getdents64`, `statx`, `unlinkat`) |
 | `softrm.build` | Goose build manifest |
 | `test.sh` | Integration test suite |
 

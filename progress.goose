@@ -15,6 +15,8 @@ let MARKS = 16;
 
 // How many entries were deleted at some moment.
 struct Mark { at: i64, deleted: i64 }
+struct Bytes { n: i64 }
+struct Elapsed { ns: i64 }
 
 struct Display {
     quiet: bool,
@@ -30,48 +32,59 @@ struct Display {
 
 // Appends NUL-terminated names as a path. Control characters are escaped, since a file
 // name could otherwise send commands to the terminal.
-fn append_path(out: u8[>..]&, names: const u8[:]) {
-    let HEX = "0123456789abcdef";
+fn append_part(out: u8[>..]&, start: i64, names: const u8[:]) {
     for c in names {
-        if c == 0 { if out.len > 0 && out[out.len - 1] != '/' { out.push('/'); } }
-        else if c < 32 || c == 127 { out.append("\\x"); out.push(HEX[c / 16]); out.push(HEX[c % 16]); }
+        if c == 0 { if out.len > start && out[out.len - 1] != '/' { out.push('/'); } }
+        else if c < 32 || c == 127 { out.append("\\x"); format_uint(out, c, 16, 2, '0'); }
         else { out.push(c); }
     }
 }
 
-// The path of `name` in the directory given as NUL-terminated names.
+fn append_path(out: u8[>..]&, dirs: const u8[:], name: const u8[:]) {
+    let start = out.len;
+    append_part(out, start, dirs);
+    append_part(out, start, name);
+}
+
 fn path_text(dirs: const u8[:], name: const u8[:]) -> u8[>..] {
     var out: u8[>..] = [];
-    append_path(out, dirs);
-    append_path(out, name);
+    append_path(out, dirs, name);
     return out;
 }
 
-fn seconds(ns: i64) -> u8[>..] {
-    let tenths = ns / 100000000;
-    return str(tenths / 10, ".", tenths % 10, "s");
+fn format(out: u8[>..]&, e: Elapsed) {
+    let tenths = e.ns / 100000000;
+    format(out, tenths / 10, ".", tenths % 10, "s");
 }
 
 // Like `du -h`: 1536 is "1.5K", 20480 is "20K".
-fn size(bytes: i64) -> u8[>..] {
+fn format(out: u8[>..]&, b: Bytes) {
     let UNITS = ["", "K", "M", "G", "T"];
     var unit = 0;
-    var tenths = bytes * 10;
+    var tenths = b.n * 10;
     while tenths >= 10240 && unit < UNITS.len - 1 { tenths /= 1024; unit++; }
-    if unit == 0 || tenths >= 100 { return str(tenths / 10, UNITS[unit]); }
-    return str(tenths / 10, ".", tenths % 10, UNITS[unit]);
+    if unit == 0 || tenths >= 100 { format(out, tenths / 10, UNITS[unit]); }
+    else { format(out, tenths / 10, ".", tenths % 10, UNITS[unit]); }
 }
 
 fn clear_line(d: Display&) -> const u8[:] { if d.tty { "\r\x1b[K" } else { "" } }
 
-fn report(d: Display&, line: const u8[:]) {
-    write_stderr(str(d.clear_line(), "softrm: ", line, "\n"));
+fn report_path(d: Display&, prefix: const u8[:], dirs: const u8[:], name: const u8[:], suffix: const u8[:], code: i32) {
+    var line: u8[>..] = [];
+    format(line, d.clear_line(), "softrm: ", prefix);
+    append_path(line, dirs, name);
+    line.append(suffix);
+    if code != 0 { sys::strerror(code, line); }
+    line.push('\n');
+    write_stderr(line);
 }
 
-fn report_failure(d: Display&, path: const u8[:], code: i32) {
-    var why: u8[>..] = [];
-    sys::strerror(code, why);
-    d.report(str("cannot remove '", path, "': ", why));
+fn report_failure(d: Display&, dirs: const u8[:], name: const u8[:], code: i32) {
+    d.report_path("cannot remove '", dirs, name, "': ", code);
+}
+
+fn report_skip(d: Display&, dirs: const u8[:], name: const u8[:]) {
+    d.report_path("skipping '", dirs, name, "', since it's on a different device", 0);
 }
 
 // Shows what is about to be deleted and asks. Waits up to a second for the full count.
@@ -84,7 +97,9 @@ fn confirm(d: Display&, targets: scan::Target[>..]&) -> bool {
         var dir: u8[>..] = [];
         sys::path_of(t.fd, dir);
         dir.push(0);
-        format(text, "softrm: '", path_text(dir, t.name[..t.name.len - 1]), "'\n");
+        text.append("softrm: '");
+        append_path(text, dir, t.name[..t.name.len - 1]);
+        text.append("'\n");
     }
     format(text, "softrm: remove ", targets.len, if targets.len == 1 { " argument" } else { " arguments" }, " recursively (",
            d.found.entries, if d.found.done { "" } else { "+" }, if d.found.entries == 1 { " entry" } else { " entries" }, ")? [y/N] ");
@@ -126,7 +141,8 @@ fn draw(d: Display&, deleted: i64) {
     d.receive();
     let rate = d.rate(now, deleted);
     // Without auto-wrap, a line too long for the terminal is cut off, not broken in two.
-    var line = str(d.clear_line(), "\x1b[?7l");
+    var line: u8[..256] = [];
+    format(line, d.clear_line(), "\x1b[?7l");
     if d.dry {
         format(line, d.found.entries, " found");
     } else if !d.found.done {
@@ -137,23 +153,25 @@ fn draw(d: Display&, deleted: i64) {
         line.push('[');
         for i in BAR { line.push(if i < deleted * BAR / total { '#' } else { '-' }); }
         format(line, "] ", deleted * 100 / total, "% ", deleted, "/", total, " ", rate, "/s");
-        if rate > 0 { format(line, " ETA ", left / 60, ":", if left % 60 < 10 { "0" } else { "" }, left % 60); }
+        if rate > 0 { format(line, " ETA ", left / 60, ":"); format_int(line, left % 60, 10, 2, '0'); }
     }
     line.append("\x1b[?7h");
     write_stderr(line);
 }
 
-// `freed` goes after the count.
-fn finish(d: Display&, deleted: i64, freed: const u8[:]) {
+fn finish(d: Display&, deleted: i64, sized: bool, bytes: i64) {
     d.receive();
     if d.quiet { return; }
+    var line: u8[..256] = [];
     if d.dry {
-        write_stderr(str(d.clear_line(), "would remove ", d.found.entries, if d.found.entries == 1 { " entry\n" } else { " entries\n" }));
+        format(line, d.clear_line(), "would remove ", d.found.entries, if d.found.entries == 1 { " entry\n" } else { " entries\n" });
+        write_stderr(line);
         return;
     }
     // An error has already said why.
     if deleted == 0 { write_stderr(d.clear_line()); return; }
-    var line = str(d.clear_line(), "removed ", deleted, if deleted == 1 { " entry" } else { " entries" }, freed, " in ", seconds(clock_ns() - d.started));
-    line.push('\n');
+    format(line, d.clear_line(), "removed ", deleted, if deleted == 1 { " entry" } else { " entries" });
+    if sized { format(line, " (", Bytes { n: bytes }, ")"); }
+    format(line, " in ", Elapsed { ns: clock_ns() - d.started }, "\n");
     write_stderr(line);
 }

@@ -31,9 +31,10 @@ root struct Remover {
 let REPORT_BYTES = 1 << 20;
 
 fn fail(r: Remover&, name: const u8[:], code: i32) {
-    let path = progress::path_text(r.path, name[..name.len - 1]);
-    if code == scan::OTHER_MOUNT { r.display.report(str("skipping '", path, "', since it's on a different device")); }
-    else { r.display.report_failure(path, code); }
+    assert(r.stack.len > 0 && name.len > 0);
+    let tail = name[..name.len - 1];
+    if code == scan::OTHER_MOUNT { r.display.report_skip(r.path, tail); }
+    else { r.display.report_failure(r.path, tail, code); }
     r.errors++;
     r.stack[r.stack.len - 1].keep = true;
 }
@@ -49,22 +50,24 @@ fn record(r: Remover&, name: const u8[:], code: i32) {
 // A descriptor for the innermost directory, or -errno. Each level is opened from the one
 // above without following symlinks, and has to be the directory that was listed.
 fn innermost(r: Remover&) -> i32 {
-    var level = r.stack.len - 1;
-    while r.stack[level].fd < 0 { level--; }
-    while level < r.stack.len - 1 {
+    let last = r.stack.len - 1;
+    assert(last >= 0);
+    var level = last;
+    while level > 0 && r.stack[level].fd < 0 { level--; }
+    while level < last {
         let next = level + 1;
         let fd = sys::open_dir(r.stack[level].fd, sys::first_name(r.path[r.stack[next].name_at..]));
         if fd < 0 { return fd; }
+        var close_fd = fd;
+        defer if close_fd >= 0 { sys::close(close_fd); }
         var id = sys::FileId { 0, 0, 0 };
         let code = sys::identify(fd, id);
-        if code < 0 || id != r.stack[next].id {
-            sys::close(fd);
-            return if code < 0 { code } else { -sys::ESTALE };
-        }
+        if code < 0 || id != r.stack[next].id { return if code < 0 { code } else { -sys::ESTALE }; }
         r.stack[next].fd = fd;
+        close_fd = -1;
         level = next;
     }
-    return r.stack[level].fd;
+    return r.stack[last].fd;
 }
 
 fn push(r: Remover&, fd: i32, id: sys::FileId, name: const u8[:]) {
@@ -93,6 +96,7 @@ fn enter(r: Remover&, d: scan::Event.Enter&) {
 fn leave(r: Remover&) {
     let top = r.stack.pop();
     if top.fd >= 0 { sys::close(top.fd); }
+    assert(r.stack.len > 0 && top.name_at <= r.path.len);
     var name: u8[>..] = [];
     name.append(r.path[top.name_at..]);
     r.path.resize(top.name_at);
