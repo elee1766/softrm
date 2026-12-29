@@ -2,6 +2,7 @@
 // ahead of the deleting, which gives the total for the progress bar.
 import binary;
 import os;
+import std;
 import sys;
 
 namespace scan;
@@ -139,7 +140,7 @@ fn walk(s: Scanner&, t: Target&) {
     s.enter(t.fd, t.name);
     var name: u8[>..] = [];        // a copy, since entering a directory grows `names`
     while s.stack.len > 0 {
-        let top = s.stack[s.stack.len - 1];
+        let top = last(s.stack);
         if top.next == s.names.len {
             let e: Event.. = Event.Leave;
             s.send_small(e);
@@ -150,7 +151,7 @@ fn walk(s: Scanner&, t: Target&) {
         }
         name.clear();
         name.append(sys::first_name(s.names[top.next..]));
-        s.stack[s.stack.len - 1].next += name.len;
+        last(s.stack).next += name.len;
         s.enter(top.fd, name);
         if clock_ns() - s.reported > REPORT_EVERY {
             s.reported = clock_ns();

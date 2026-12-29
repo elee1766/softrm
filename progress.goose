@@ -34,7 +34,7 @@ struct Display {
 // name could otherwise send commands to the terminal.
 fn append_part(out: u8[>..]&, start: i64, names: const u8[:]) {
     for c in names {
-        if c == 0 { if out.len > start && out[out.len - 1] != '/' { out.push('/'); } }
+        if c == 0 { if out.len > start && last(out) != '/' { out.push('/'); } }
         else if c < 32 || c == 127 { out.append("\\x"); format_uint(out, c, 16, 2, '0'); }
         else { out.push(c); }
     }
@@ -150,8 +150,10 @@ fn draw(d: Display&, deleted: i64) {
     } else {
         let total = max(1, d.found.entries);
         let left = (total - deleted) / max(1, rate);
+        let filled = deleted * BAR / total;
         line.push('[');
-        for i in BAR { line.push(if i < deleted * BAR / total { '#' } else { '-' }); }
+        push_n(line, '#', filled);
+        push_n(line, '-', BAR - filled);
         format(line, "] ", deleted * 100 / total, "% ", deleted, "/", total, " ", rate, "/s");
         if rate > 0 { format(line, " ETA ", left / 60, ":"); format_int(line, left % 60, 10, 2, '0'); }
     }

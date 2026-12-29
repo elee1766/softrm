@@ -1,5 +1,6 @@
 // Deletes what the scanner finds, one entry at a time and in the order it arrives.
 // Doing several at once, with threads or io_uring, was slower on btrfs and ext4.
+import std;
 import sys;
 import scan;
 import pace;
@@ -36,7 +37,7 @@ fn fail(r: Remover&, name: const u8[:], code: i32) {
     if code == scan::OTHER_MOUNT { r.display.report_skip(r.path, tail); }
     else { r.display.report_failure(r.path, tail, code); }
     r.errors++;
-    r.stack[r.stack.len - 1].keep = true;
+    last(r.stack).keep = true;
 }
 
 // Records the result of deleting `name` in the innermost directory.
@@ -100,7 +101,7 @@ fn leave(r: Remover&) {
     var name: u8[>..] = [];
     name.append(r.path[top.name_at..]);
     r.path.resize(top.name_at);
-    if top.keep { r.stack[r.stack.len - 1].keep = true; return; }
+    if top.keep { last(r.stack).keep = true; return; }
     r.remove_dir(name);
 }
 
