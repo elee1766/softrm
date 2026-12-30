@@ -23,7 +23,7 @@ To remove a file whose name starts with `-`, use `softrm -- -foo` or `softrm ./-
 ## Behavior
 
 - Prompts once before removing anything when stdin and stderr are terminals (unless `-f` or `-n` is set).
-- Scans depth-first in a background thread while deleting in the foreground, bounding queued events to 256 MiB and displaying progress, rate, and ETA on stderr.
+- Scans depth-first in a background thread, packing variable-mode `Event..` batches to send across the queue while deleting in the foreground, bounding queued batches to 256 MiB and displaying progress, rate, and ETA on stderr.
 - Refuses `/`, `.`, `..`, and (unless `--no-protect` is given) the home directory, the current directory, their parents, mount points, and anything directly in `/` or `/home`. Targets are checked by `(dev, ino)` identity so symlinks, `..`, and bind mounts cannot bypass the check.
 - Never follows symlinks during traversal; re-verifies directory identity via `openat(..., O_NOFOLLOW)` and `statx` when opening directories to delete.
 - Skips directories on a different filesystem, bind mount, or btrfs subvolume than their target (while still removing empty btrfs snapshot placeholder stubs).
@@ -36,9 +36,10 @@ To remove a file whose name starts with `-`, use `softrm -- -foo` or `softrm ./-
 | --- | --- |
 | `softrm.goose` | Entry point and argument validation |
 | `options.goose` | CLI option parsing and help text |
+| `helpers.goose` | Shared path, name-iteration, and formatting utilities |
 | `protect.goose` | Failsafe checks for protected targets |
-| `scan.goose` | Background directory scanner thread |
-| `remove.goose` | Entry deletion and directory fd stack |
+| `scan.goose` | Background scanner shipping packed `Event..[]` batches |
+| `remove.goose` | Case-function event handlers and directory fd stack |
 | `pace.goose` | Optional `--rate=N` deletion pacer |
 | `progress.goose` | Confirmation prompt, progress bar, errors, and summary |
 | `sys.goose`, `sys.h` | Inlined Linux syscall wrappers (`openat`, `getdents64`, `statx`, `unlinkat`) |

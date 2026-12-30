@@ -9,6 +9,8 @@ let ESTALE: i32 = 116;
 // Which directory this is, and through which mount it was reached.
 struct FileId { dev: u64, ino: u64, mount: u64 }
 
+enum Kind { File, Dir, Err { code: i32 } }
+
 extern fn open_dir(parent: i32, name: const u8[:]) -> i32 = "srm_open_dir";
 extern fn open_path(path: const u8[:]) -> i32 = "srm_open_path";
 extern fn open_parent(fd: i32) -> i32 = "srm_open_parent";
@@ -26,5 +28,11 @@ extern fn path_of(fd: i32, out: u8[>..]&) = "srm_path_of";
 extern fn strerror(code: i32, out: u8[>..]&) = "srm_strerror";
 extern fn cstr_len(s: const u8[:]) -> i64 = "srm_cstr_len";
 
-// The first name in `s`, with its NUL.
-fn first_name(s: const u8[:]) -> const u8[:] { s[..cstr_len(s)] }
+fn entry_kind(parent: i32, name: const u8[:]) -> Kind {
+    let r = is_dir(parent, name);
+    match r {
+        1 => Kind.Dir,
+        0 => Kind.File,
+        _ => Kind.Err { code: -r },
+    }
+}

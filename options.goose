@@ -42,14 +42,6 @@ root struct Options {
     rate: i64 = 0,
 }
 
-// Sets the rate and returns an empty string, or what is wrong with it.
-fn set_rate(o: Options&, text: u8[:]) -> u8[>..] {
-    let n, ok = parse_int(text);
-    if !ok || n < 1 { return str("invalid rate: '", text, "'"); }
-    o.rate = n;
-    return str("");
-}
-
 // Returns what is wrong with the command line, or an empty string.
 fn parse(o: Options&, args: u8[:][:]) -> u8[>..] {
     var i = 0;
@@ -60,34 +52,43 @@ fn parse(o: Options&, args: u8[:][:]) -> u8[>..] {
             for p in args[i..] { o.paths.push(p); }
             break;
         }
-        if a.len < 2 || a[0] != '-' { o.paths.push(a); }
-        else if a == "--dry-run" { o.dry = true; }
-        else if a == "--force" { o.force = true; }
-        else if a == "--no-protect" { o.protect = false; }
-        else if a == "--quiet" { o.quiet = true; }
-        else if a == "--size" { o.size = true; }
-        else if a == "--help" { o.help = true; }
-        else if a == "--recursive" {}
-        else if a == "--rate" || starts_with(a, "--rate=") {
-            let arg = if a.len > 6 { a[7..] } else if i < args.len { args[i] } else {
-                return str("option '--rate' requires an argument");
-            };
-            if a.len == 6 { i++; }
-            let wrong = o.set_rate(arg);
-            if wrong.len > 0 { return wrong; }
+        if a.len < 2 || a[0] != '-' {
+            o.paths.push(a);
+            continue;
         }
-        else if a[1] == '-' { return str("unrecognized option '", a, "'"); }
-        else {
-            for c, at in a[1..] {
-                match c {
-                    'n' => { o.dry = true; },
-                    'f' => { o.force = true; },
-                    'q' => { o.quiet = true; },
-                    's' => { o.size = true; },
-                    'h' => { o.help = true; },
-                    'r', 'R' => {},
-                    _ => { return str("invalid option -- '", a[at + 1..at + 2], "'"); },
+        if starts_with(a, "--") {
+            let flag, val, has_val = split_once(a[2..], '=');
+            if flag == "rate" {
+                var text = val;
+                if !has_val {
+                    if i == args.len { return str("option '--rate' requires an argument"); }
+                    text = args[i];
+                    i++;
                 }
+                let n, ok = parse_int(text);
+                if !ok || n < 1 { return str("invalid rate: '", text, "'"); }
+                o.rate = n;
+                continue;
+            }
+            if has_val { return str("unrecognized option '", a, "'"); }
+            if flag == "dry-run" { o.dry = true; }
+            else if flag == "force" { o.force = true; }
+            else if flag == "no-protect" { o.protect = false; }
+            else if flag == "quiet" { o.quiet = true; }
+            else if flag == "size" { o.size = true; }
+            else if flag == "help" { o.help = true; }
+            else if flag != "recursive" { return str("unrecognized option '", a, "'"); }
+            continue;
+        }
+        for c, at in a[1..] {
+            match c {
+                'n' => { o.dry = true; },
+                'f' => { o.force = true; },
+                'q' => { o.quiet = true; },
+                's' => { o.size = true; },
+                'h' => { o.help = true; },
+                'r', 'R' => {},
+                _ => { return str("invalid option -- '", a[at + 1..at + 2], "'"); },
             }
         }
     }
