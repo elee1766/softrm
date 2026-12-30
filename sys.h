@@ -41,7 +41,7 @@ static inline gs_i32 srm_open_path(sl_u8 path) { return (gs_i32)srm_ret(open((co
 static inline gs_i32 srm_open_parent(gs_i32 fd) { return (gs_i32)srm_ret(openat(fd, "..", O_PATH | O_DIRECTORY | O_CLOEXEC)); }
 static inline void srm_close(gs_i32 fd) { close(fd); }
 
-static inline gs_i32 srm_identify(gs_i32 fd, r_sys_FileId_g3 out) {
+static inline gs_i32 srm_identify(gs_i32 fd, r_helpers_FileId_g7 out) {
     struct statx st;
     if (syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_INO | STATX_MNT_ID, &st)) return -errno;
     out->dev_g = (uint64_t)st.stx_dev_major << 32 | st.stx_dev_minor;

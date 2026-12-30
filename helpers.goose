@@ -1,8 +1,23 @@
-// Shared path, text, and formatting helpers.
+// Shared Linux syscall bindings (inlined from sys.h), core types, and path/formatting helpers.
+// Names passed to Linux calls are slices that include their NUL; negative results are -errno.
 import std;
-import sys;
 
 namespace helpers;
+
+let ENOENT: i32 = 2;
+let ENOTDIR: i32 = 20;
+let ESTALE: i32 = 116;
+
+// Which directory this is, and through which mount it was reached.
+struct FileId { dev: u64, ino: u64, mount: u64 }
+
+// Something to delete: `name` in the open directory `fd`, which the user called `parent`.
+struct Target { fd: i32, parent: u8[], name: u8[] }
+
+// How much the scanner has found so far.
+struct Found { entries: i64 = 0, done: bool = false }
+
+enum Kind { File, Dir, Err { code: i32 } }
 
 // Parsed command-line target path: POSIX '/' splitting only (so '\' and ':' stay literal).
 enum TargetPath {
@@ -15,9 +30,35 @@ enum TargetPath {
 struct Bytes { n: i64 }
 struct Elapsed { ns: i64 }
 
-fn same_file(a: sys::FileId, b: sys::FileId) -> bool { a.dev == b.dev && a.ino == b.ino }
+extern fn open_dir(parent: i32, name: const u8[:]) -> i32 = "srm_open_dir";
+extern fn open_path(path: const u8[:]) -> i32 = "srm_open_path";
+extern fn open_parent(fd: i32) -> i32 = "srm_open_parent";
+extern fn close(fd: i32) = "srm_close";
+extern fn identify(fd: i32, out: FileId&) -> i32 = "srm_identify";
+extern fn is_dir(parent: i32, name: const u8[:]) -> i32 = "srm_is_dir";
+extern fn is_mount_point(fd: i32) -> bool = "srm_is_mount_point";
+extern fn getdents(fd: i32, buf: u8[:]) -> i64 = "srm_getdents";
+extern fn unlink(dir: i32, name: const u8[:]) -> i32 = "srm_unlink";
+extern fn unlink_sized(dir: i32, name: const u8[:], bytes: i64&) -> i32 = "srm_unlink_sized";
+extern fn rmdir(dir: i32, name: const u8[:]) -> i32 = "srm_rmdir";
+extern fn raise_fd_limit() = "srm_raise_fd_limit";
+extern fn is_tty(fd: i32) -> bool = "srm_is_tty";
+extern fn path_of(fd: i32, out: u8[>..]&) = "srm_path_of";
+extern fn strerror(code: i32, out: u8[>..]&) = "srm_strerror";
+extern fn cstr_len(s: const u8[:]) -> i64 = "srm_cstr_len";
 
-fn first_name(s: const u8[:]) -> const u8[:] { s[..sys::cstr_len(s)] }
+fn entry_kind(parent: i32, name: const u8[:]) -> Kind {
+    let r = is_dir(parent, name);
+    match r {
+        1 => Kind.Dir,
+        0 => Kind.File,
+        _ => Kind.Err { code: -r },
+    }
+}
+
+fn same_file(a: FileId, b: FileId) -> bool { a.dev == b.dev && a.ino == b.ino }
+
+fn first_name(s: const u8[:]) -> const u8[:] { s[..cstr_len(s)] }
 
 // Calls F for each NUL-terminated name in a packed name buffer, keeping each trailing NUL.
 fn each_name<F>(names: const u8[:]) {

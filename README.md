@@ -34,15 +34,10 @@ To remove a file whose name starts with `-`, use `softrm -- -foo` or `softrm ./-
 
 | File | Role |
 | --- | --- |
-| `softrm.goose` | Entry point and argument validation |
-| `options.goose` | CLI option parsing and help text |
-| `helpers.goose` | Shared path, name-iteration, and formatting utilities |
-| `protect.goose` | Failsafe checks for protected targets |
-| `scan.goose` | Background scanner shipping packed `Event..[]` batches |
-| `remove.goose` | Case-function event handlers and directory fd stack |
-| `pace.goose` | Optional `--rate=N` deletion pacer |
-| `progress.goose` | Confirmation prompt, progress bar, errors, and summary |
-| `sys.goose`, `sys.h` | Inlined Linux syscall wrappers (`openat`, `getdents64`, `statx`, `unlinkat`) |
+| `softrm.goose` | CLI parsing, safety failsafes, and entry point |
+| `engine.goose` | Background scanner, packed `Event..[]` batches, pacer, and case-function remover |
+| `ui.goose` | Confirmation prompt, progress bar, errors, and summary |
+| `helpers.goose`, `sys.h` | Inlined Linux syscall wrappers (`openat`, `getdents64`, `statx`, `unlinkat`) and shared path/formatting utilities |
 | `softrm.build` | Goose build manifest |
 | `test.sh` | Integration test suite |
 

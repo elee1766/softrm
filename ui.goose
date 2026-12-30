@@ -1,11 +1,9 @@
-// What the user sees on stderr: the progress line, errors and the summary.
+// What the user sees on stderr: confirmation prompt, progress line, errors, and summary.
 import helpers;
 import os;
-import scan;
 import std;
-import sys;
 
-namespace progress;
+namespace ui;
 
 let DRAW_EVERY = 100000000;        // nanoseconds
 let BAR = 30;
@@ -22,10 +20,10 @@ enum Issue { Skip, Errno { code: i32 } }
 struct Display {
     quiet: bool,
     dry: bool,
-    tty: bool = sys::is_tty(2),
+    tty: bool = helpers::is_tty(2),
     started: i64 = clock_ns(),
     drawn: i64 = 0,
-    found: scan::Found = scan::Found { .. },
+    found: helpers::Found = helpers::Found { .. },
     marks: Mark[MARKS] = [Mark { at: 0, deleted: 0 }; MARKS],     // a ring
     oldest: i64 = 0,
     marked: i64 = 0,               // when the newest mark was made, or 0
@@ -40,20 +38,20 @@ fn report_issue(d: Display&, dirs: const u8[:], name: const u8[:], issue: Issue)
     helpers::append_path(line, dirs, name);
     match issue {
         Skip => line.append("', since it's on a different device\n"),
-        Errno e => { line.append("': "); sys::strerror(e.code, line); line.push('\n'); },
+        Errno e => { line.append("': "); helpers::strerror(e.code, line); line.push('\n'); },
     }
     write_stderr(line);
 }
 
 // Shows what is about to be deleted and asks. Waits up to a second for the full count.
-fn confirm(d: Display&, targets: scan::Target[>..]&) -> bool {
+fn confirm(d: Display&, targets: helpers::Target[>..]&) -> bool {
     let asked = clock_ns();
     while !d.found.done && clock_ns() - asked < 1000000000 { d.receive(); sleep_ms(5); }
     var text: u8[>..] = [];
     for t, i in targets {
         if i == 10 { format(text, "softrm: and ", targets.len - 10, " more\n"); break; }
         var dir: u8[>..] = [];
-        sys::path_of(t.fd, dir);
+        helpers::path_of(t.fd, dir);
         dir.push(0);
         text.append("softrm: '");
         helpers::append_path(text, dir, t.name[..t.name.len - 1]);
@@ -72,7 +70,7 @@ fn confirm(d: Display&, targets: scan::Target[>..]&) -> bool {
 
 fn receive(d: Display&) {
     loop {
-        let f, ok = qpoll<scan::Found>();
+        let f, ok = qpoll<helpers::Found>();
         guard ok else { return; }
         d.found = f;
     }
