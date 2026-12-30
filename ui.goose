@@ -52,9 +52,8 @@ fn confirm(d: Display&, targets: helpers::Target[>..]&) -> bool {
         if i == 10 { format(text, "softrm: and ", targets.len - 10, " more\n"); break; }
         var dir: u8[>..] = [];
         helpers::path_of(t.fd, dir);
-        dir.push(0);
         text.append("softrm: '");
-        helpers::append_path(text, dir, t.name[..t.name.len - 1]);
+        helpers::append_path(text, dir, t.name);
         text.append("'\n");
     }
     format(text, "softrm: remove ", targets.len, helpers::plural(targets.len, " argument", " arguments"),

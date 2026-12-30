@@ -150,19 +150,16 @@ fn objection(parent: i32, name: const u8[:]) -> const u8[:] {
         var id = helpers::FileId { 0, 0, 0 };
         if helpers::identify(fd, id) < 0 { return "cannot be identified"; }
         var home: u8[>..] = [];
-        if env("HOME", home) {
-            home.push(0);
-            if is_inside(home, id) { return "is or contains your home directory"; }
-        }
-        if is_inside(".\0", id) { return "is or contains the current directory"; }
+        if env("HOME", home) && is_inside(home, id) { return "is or contains your home directory"; }
+        if is_inside(".", id) { return "is or contains the current directory"; }
         if helpers::is_mount_point(fd) { return "is a mount point"; }
     }
     // These hold for files and links too: /bin is often a symlink.
     var above = helpers::FileId { 0, 0, 0 };
     if helpers::identify(parent, above) < 0 { return "parent directory cannot be identified"; }
     for rule in [
-        ParentRule { path: "/\0", reason: "is directly in /" },
-        ParentRule { path: "/home\0", reason: "is directly in /home" },
+        ParentRule { path: "/", reason: "is directly in /" },
+        ParentRule { path: "/home", reason: "is directly in /home" },
     ] {
         if helpers::same_file(above, id_of(rule.path)) { return rule.reason; }
     }
@@ -193,16 +190,14 @@ fn main() {
     for p in o.paths {
         match helpers::parse_target(p) {
             Ok t => {
-                let dir = str(t.parent, "\0");
-                let fd = helpers::open_path(if t.parent.len == 0 { ".\0" } else { dir });
+                let fd = helpers::open_path(if t.parent.len == 0 { "." } else { t.parent });
                 if fd >= 0 {
-                    let named = str(t.name, "\0");
-                    let why = if o.protect { objection(fd, named) } else { "" };
+                    let why = if o.protect { objection(fd, t.name) } else { "" };
                     if why.len > 0 {
                         die(str("refusing to remove '", helpers::escaped(p), "': ", why,
                                 "\nsoftrm: use --no-protect to override this failsafe"));
                     }
-                    targets.push(helpers::Target { fd: fd, parent: dir[..], name: named[..] });
+                    targets.push(helpers::Target { fd: fd, parent: t.parent, name: t.name });
                 } else if !o.force || (fd != -helpers::ENOENT && fd != -helpers::ENOTDIR) {
                     display.report_issue("", p, ui::Issue.Errno { code: -fd });
                     errors++;

@@ -10,15 +10,15 @@ import ui;
 namespace engine;
 
 // Variable-mode events packed tightly into a Batch: Leave and End are 1 byte each,
-// while Enter carries only its directory's NUL-terminated filenames.
+// while Enter stores its directory's filenames as a packed u8[varint][] array.
 enum Event {
-    Start { fd: i32, parent: u8[] },               // a target; what follows is inside `fd`
-    Enter { id: helpers::FileId, name: u8[], count: i64, files: u8[] },
+    Start { fd: i32, parent: u8[varint] },         // a target; what follows is inside `fd`
+    Enter { id: helpers::FileId, name: u8[varint], files: u8[varint][] },
     Leave,
-    File { name: u8[] },                           // a target that is not a directory
-    Stub { name: u8[] },                           // an empty btrfs placeholder, see below
-    Skipped { name: u8[] },                        // different filesystem, mount, or subvolume
-    Failed { name: u8[], code: i32 },              // could not open or list
+    File { name: u8[varint] },                     // a target that is not a directory
+    Stub { name: u8[varint] },                     // an empty btrfs placeholder, see below
+    Skipped { name: u8[varint] },                  // different filesystem, mount, or subvolume
+    Failed { name: u8[varint], code: i32 },        // could not open or list
     End,
 }
 
@@ -40,19 +40,21 @@ let BTRFS_STUB: u64 = 2;
 
 // ---- Scanner (runs on worker thread) ----
 
-struct ScanFrame { fd: i32, first: i64, next: i64 }    // `first` and `next` index `names`
+struct Span { at: i64, len: i64 }
+struct ScanFrame { fd: i32, first_dir: i64, next_dir: i64, first_byte: i64 }
 
 root struct Scanner {
     stack: ScanFrame[>..<] = [],
-    names: u8[>..<] = [],          // subdirectories still to enter, one run per frame
-    files: u8[>..<] = [],          // scratch buffer for the current directory's files
-    batch: Event..[>..] = [],      // packed outgoing events awaiting flush
+    dirs: Span[>..<] = [],          // pending subdir slices into `names`
+    names: u8[>..<] = [],           // raw bytes of pending subdir names
+    files: u8[varint][>..] = [],    // packed filenames in the current directory
+    batch: Event..[>..] = [],       // packed outgoing events awaiting flush
     buf: u8[>..] = [],
     top: helpers::FileId = helpers::FileId { 0, 0, 0 },
     found: i64 = 0,
     ops: i64 = 0,
     flushed: i64 = clock_ns(),
-    waiting: i64 = 0,              // bytes sent and not yet consumed
+    waiting: i64 = 0,               // bytes sent and not yet consumed
 }
 
 fn flush(s: Scanner&, force: bool) {
@@ -75,12 +77,11 @@ fn flush(s: Scanner&, force: bool) {
     }
 }
 
-// Appends what is in `fd` to `s.files` or `s.names`. Returns the number of files or -errno.
-fn list(s: Scanner&, fd: i32) -> i64 {
-    var count = 0;
+// Appends what is in `fd` to `s.files` or `s.dirs`/`s.names`. Returns 0 or -errno.
+fn list(s: Scanner&, fd: i32) -> i32 {
     loop {
         let n = helpers::getdents(fd, s.buf);
-        if n <= 0 { return if n < 0 { n } else { count }; }
+        if n <= 0 { return n as i32; }
         let buf = s.buf[..n];
         var at = 0;
         while at < buf.len {
@@ -89,14 +90,14 @@ fn list(s: Scanner&, fd: i32) -> i64 {
             let size = binary::u16le(buf, at + 16) as i64;
             assert(size >= 19 && at + size <= buf.len);
             let kind = buf[at + 18];
-            let name = helpers::first_name(buf[at + 19..at + size]);
+            let name = helpers::cstr(buf[at + 19..at + size]);
             at += size;
-            if name == ".\0" || name == "..\0" { continue; }
+            if name == "." || name == ".." { continue; }
             if kind == DT_DIR || (kind == DT_UNKNOWN && helpers::is_dir(fd, name) == 1) {
+                s.dirs.push(Span { at: s.names.len, len: name.len });
                 s.names.append(name);
             } else {
-                s.files.append(name);
-                count++;
+                s.files.push(name);
             }
         }
     }
@@ -129,19 +130,21 @@ fn enter(s: Scanner&, parent: i32, name: const u8[:]) {
         s.flush(false);
         return;
     }
-    let first = s.names.len;
+    let first_dir = s.dirs.len;
+    let first_byte = s.names.len;
     s.files.clear();
-    let count = s.list(fd);
-    if count < 0 {
-        s.names.resize(first);
-        s.batch.push(Event.Failed { name: name, code: (-count) as i32 });
+    let err = s.list(fd);
+    if err < 0 {
+        s.dirs.resize(first_dir);
+        s.names.resize(first_byte);
+        s.batch.push(Event.Failed { name: name, code: -err });
         s.flush(false);
         return;
     }
-    s.found += 1 + count;
-    s.batch.push(Event.Enter { id: id, name: name, count: count, files: s.files[..] });
+    s.found += 1 + s.files.len;
+    s.batch.push(Event.Enter { id: id, name: name, files: copy(s.files) });
     s.flush(false);
-    s.stack.push(ScanFrame { fd: fd, first: first, next: first });
+    s.stack.push(ScanFrame { fd: fd, first_dir: first_dir, next_dir: first_dir, first_byte: first_byte });
     close_fd = -1;
 }
 
@@ -156,17 +159,19 @@ thread_fn scan(targets: helpers::Target[], ignore_missing: bool) {
                 s.enter(t.fd, t.name);
                 while s.stack.len > 0 {
                     let top = last(s.stack);
-                    if top.next == s.names.len {
+                    if top.next_dir == s.dirs.len {
                         s.batch.push(Event.Leave);
                         s.flush(false);
                         helpers::close(top.fd);
-                        s.names.resize(top.first);
+                        s.dirs.resize(top.first_dir);
+                        s.names.resize(top.first_byte);
                         s.stack.pop_n(1);
                         continue;
                     }
+                    let span = s.dirs[top.next_dir];
+                    last(s.stack).next_dir++;
                     name.clear();
-                    name.append(helpers::first_name(s.names[top.next..]));
-                    last(s.stack).next += name.len;
+                    name.append(s.names[span.at..span.at + span.len]);
                     s.enter(top.fd, name);
                 }
             },
@@ -194,7 +199,9 @@ thread_fn scan(targets: helpers::Target[], ignore_missing: bool) {
 struct DirFrame {
     fd: i32,             // -1 until something in it is deleted
     id: helpers::FileId,
-    name_at: i64,        // where its name starts in `path`
+    path_at: i64,        // r.path length before this frame (including any '/' separator)
+    name_at: i64,        // where this frame's own name starts in r.path
+    name_len: i64,
     keep: bool,          // something in it could not be deleted
 }
 
@@ -205,7 +212,7 @@ root struct Remover {
     sized: bool,                   // add up `bytes`
     started: i64 = clock_ns(),
     stack: DirFrame[>..<] = [],
-    path: u8[>..<] = [],           // the names of all frames, each with its NUL
+    path: u8[>..<] = [],           // current '/'-separated path of open frames
     deleted: i64 = 0,
     bytes: i64 = 0,                // disk space the deleted files used
     errors: i64 = 0,
@@ -213,8 +220,8 @@ root struct Remover {
 }
 
 fn note_issue(r: Remover&, name: const u8[:], issue: ui::Issue) {
-    assert(r.stack.len > 0 && name.len > 0);
-    r.display.report_issue(r.path, name[..name.len - 1], issue);
+    assert(r.stack.len > 0);
+    r.display.report_issue(r.path, name, issue);
     r.errors++;
     last(r.stack).keep = true;
 }
@@ -240,13 +247,14 @@ fn innermost(r: Remover&) -> i32 {
     while level > 0 && r.stack[level].fd < 0 { level--; }
     while level < top {
         let next = level + 1;
-        let fd = helpers::open_dir(r.stack[level].fd, helpers::first_name(r.path[r.stack[next].name_at..]));
+        let f = r.stack[next];
+        let fd = helpers::open_dir(r.stack[level].fd, r.path[f.name_at..f.name_at + f.name_len]);
         if fd < 0 { return fd; }
         var close_fd = fd;
         defer if close_fd >= 0 { helpers::close(close_fd); }
         var id = helpers::FileId { 0, 0, 0 };
         let code = helpers::identify(fd, id);
-        if code < 0 || id != r.stack[next].id { return if code < 0 { code } else { -helpers::ESTALE }; }
+        if code < 0 || id != f.id { return if code < 0 { code } else { -helpers::ESTALE }; }
         r.stack[next].fd = fd;
         close_fd = -1;
         level = next;
@@ -255,8 +263,11 @@ fn innermost(r: Remover&) -> i32 {
 }
 
 fn push(r: Remover&, fd: i32, id: helpers::FileId, name: const u8[:]) {
-    r.stack.push(DirFrame { fd: fd, id: id, name_at: r.path.len, keep: false });
+    let path_at = r.path.len;
+    if r.path.len > 0 && name.len > 0 && last(r.path) != '/' { r.path.push('/'); }
+    let name_at = r.path.len;
     r.path.append(name);
+    r.stack.push(DirFrame { fd: fd, id: id, path_at: path_at, name_at: name_at, name_len: name.len, keep: false });
 }
 
 fn unlink(r: Remover&, fd: i32, name: const u8[:]) {
@@ -279,21 +290,21 @@ fn apply(r: Remover&, s: Event.Start&) -> bool {
 
 fn apply(r: Remover&, d: Event.Enter&) -> bool {
     r.push(-1, d.id, d.name);
-    if r.dry || d.count == 0 { return true; }
+    if r.dry || d.files.len == 0 { return true; }
     let fd = r.innermost();
-    if fd == -helpers::ENOENT { r.deleted += d.count; return true; }
-    if fd < 0 { r.note_issue("\0", ui::Issue.Errno { code: -fd }); return true; }
-    helpers::each_name(d.files) { r.unlink(fd, it); };
+    if fd == -helpers::ENOENT { r.deleted += d.files.len; return true; }
+    if fd < 0 { r.note_issue("", ui::Issue.Errno { code: -fd }); return true; }
+    for name in d.files { r.unlink(fd, name); }
     return true;
 }
 
 fn apply(r: Remover&, _: Event.Leave&) -> bool {
     let top = r.stack.pop();
     if top.fd >= 0 { helpers::close(top.fd); }
-    assert(r.stack.len > 0 && top.name_at <= r.path.len);
+    assert(r.stack.len > 0 && top.path_at <= top.name_at && top.name_at + top.name_len <= r.path.len);
     var name: u8[>..] = [];
-    name.append(r.path[top.name_at..]);
-    r.path.resize(top.name_at);
+    name.append(r.path[top.name_at..top.name_at + top.name_len]);
+    r.path.resize(top.path_at);
     if top.keep { last(r.stack).keep = true; return true; }
     r.remove_dir(name);
     return true;

@@ -1,5 +1,5 @@
 // Shared Linux syscall bindings (inlined from sys.h), core types, and path/formatting helpers.
-// Names passed to Linux calls are slices that include their NUL; negative results are -errno.
+// All strings in Goose are ordinary length-delimited byte slices; sys.h handles C NULs.
 import std;
 
 namespace helpers;
@@ -12,7 +12,7 @@ let ESTALE: i32 = 116;
 struct FileId { dev: u64, ino: u64, mount: u64 }
 
 // Something to delete: `name` in the open directory `fd`, which the user called `parent`.
-struct Target { fd: i32, parent: u8[], name: u8[] }
+struct Target { fd: i32, parent: u8[varint], name: u8[varint] }
 
 // How much the scanner has found so far.
 struct Found { entries: i64 = 0, done: bool = false }
@@ -58,17 +58,8 @@ fn entry_kind(parent: i32, name: const u8[:]) -> Kind {
 
 fn same_file(a: FileId, b: FileId) -> bool { a.dev == b.dev && a.ino == b.ino }
 
-fn first_name(s: const u8[:]) -> const u8[:] { s[..cstr_len(s)] }
-
-// Calls F for each NUL-terminated name in a packed name buffer, keeping each trailing NUL.
-fn each_name<F>(names: const u8[:]) {
-    var at = 0;
-    while at < names.len {
-        let name = first_name(names[at..]);
-        at += name.len;
-        F(name);
-    }
-}
+// Trims NUL padding from a kernel dirent name.
+fn cstr(s: const u8[:]) -> const u8[:] { s[..cstr_len(s)] }
 
 fn parse_target(path: const u8[:]) -> TargetPath {
     if path.len == 0 { return TargetPath.Empty; }
@@ -82,24 +73,23 @@ fn parse_target(path: const u8[:]) -> TargetPath {
     return TargetPath.Ok { parent: path[..start], name: name };
 }
 
-// Appends NUL-separated path parts with control characters escaped so filenames
-// cannot inject terminal escape sequences.
-fn append_path(out: u8[>..]&, dirs: const u8[:], name: const u8[:]) {
-    let start = out.len;
-    fn write(out: u8[>..]&, start: i64, part: const u8[:]) {
-        for c in part {
-            if c == 0 { if out.len > start && last(out) != '/' { out.push('/'); } }
-            else if c < 32 || c == 127 { out.append("\\x"); format_uint(out, c, 16, 2, '0'); }
-            else { out.push(c); }
-        }
+// Appends bytes with control characters escaped so filenames cannot inject terminal escapes.
+fn append_escaped(out: u8[>..]&, s: const u8[:]) {
+    for c in s {
+        if c < 32 || c == 127 { out.append("\\x"); format_uint(out, c, 16, 2, '0'); }
+        else { out.push(c); }
     }
-    write(out, start, dirs);
-    write(out, start, name);
+}
+
+fn append_path(out: u8[>..]&, dirs: const u8[:], name: const u8[:]) {
+    append_escaped(out, dirs);
+    if dirs.len > 0 && name.len > 0 && last(dirs) != '/' { out.push('/'); }
+    append_escaped(out, name);
 }
 
 fn escaped(path: const u8[:]) -> u8[>..] {
     var out: u8[>..] = [];
-    append_path(out, "", path);
+    append_escaped(out, path);
     return out;
 }
 
