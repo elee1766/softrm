@@ -6,8 +6,13 @@
 
 ```
 Usage: softrm [OPTIONS] <FILE>...
+
 Remove (unlink) the FILE(s), and directories recursively, showing progress.
 
+Arguments:
+  FILE...  files or directories to remove
+
+Options:
   -f, --force                ignore nonexistent files, never prompt
   -n, --dry-run              count entries without removing them
   -q, --quiet                suppress progress and summary

@@ -7,22 +7,21 @@
 //
 // Build: goose build softrm.goose    Test: ./test.sh
 
-import cli from "github.com/elee1766/goose-cli@v0.1.0";
+import cli from "github.com/elee1766/goose-cli@v0.2.0";
 import engine;
 import helpers;
 import os;
 import std;
 import ui;
 
-root struct Options {
-    force:   bool             = false,
-    dry_run: bool             = false,
-    quiet:   bool             = false,
-    rec:     bool             = false,
-    size:    bool             = false,
-    rate:    i64              = 0,
-    protect: bool             = true,
-    paths:   const u8[:][>..] = [],
+struct Options {
+    force:   cli::Flag = cli::Flag { short: "f",  help: "ignore nonexistent files, never prompt", .. },
+    dry_run: cli::Flag = cli::Flag { short: "n",  help: "count entries without removing them", .. },
+    quiet:   cli::Flag = cli::Flag { short: "q",  help: "suppress progress and summary", .. },
+    rec:     cli::Flag = cli::Flag { short: "rR", long: "recursive", help: "ignored, for compatibility with rm", .. },
+    size:    cli::Flag = cli::Flag { short: "s",  help: "report the disk space freed, slightly slower", .. },
+    rate:    cli::Int  = cli::Int  { meta: "N",   help: "remove at most N entries per second", min: 1, has_min: true, .. },
+    protect: cli::Flag = cli::Flag { value: true, neg_only: true, help: "do not refuse protected files", .. },
 }
 
 struct ParentRule { path: const u8[:], reason: const u8[:] }
@@ -87,8 +86,11 @@ fn objection(parent: i32, name: const u8[:]) -> const u8[:] {
 
 fn main() {
     let app = cli::App {
-        name:  "softrm",
-        about: "Remove (unlink) the FILE(s), and directories recursively, showing progress.",
+        name:          "softrm",
+        about:         "Remove (unlink) the FILE(s), and directories recursively, showing progress.",
+        rest_meta:     "FILE",
+        rest_help:     "files or directories to remove",
+        rest_required: true,
         epilog: """
             Prompts once before removing anything if run from a terminal.
 
@@ -104,21 +106,13 @@ fn main() {
             """,
         ..
     };
-    var meta: cli::Field[>..] = [];
-    meta.push(cli::Field { name: "force",   short: "f",  help: "ignore nonexistent files, never prompt", .. });
-    meta.push(cli::Field { name: "dry_run", short: "n",  help: "count entries without removing them", .. });
-    meta.push(cli::Field { name: "quiet",   short: "q",  help: "suppress progress and summary", .. });
-    meta.push(cli::Field { name: "rec",     short: "rR", long: "recursive", help: "ignored, for compatibility with rm", .. });
-    meta.push(cli::Field { name: "size",    short: "s",  help: "report the disk space freed, slightly slower", .. });
-    meta.push(cli::Field { name: "rate",    meta: "N",   help: "remove at most N entries per second", min_i64: 1, has_min: true, .. });
-    meta.push(cli::Field { name: "protect", neg_only: true, help: "do not refuse protected files", .. });
-    meta.push(cli::Field { name: "paths",   meta: "FILE", help: "files or directories to remove", rest: true, required: true, .. });
 
     var o = Options { .. };
-    cli::run(app, meta, o);
+    var paths: const u8[:][>..] = [];
+    cli::run(app, o, paths);
 
     // Validate every path before opening or deleting anything.
-    for p in o.paths {
+    for p in paths {
         match helpers::parse_target(p) {
             Empty => die("cannot remove '': No such file or directory"),
             Root => die("it is dangerous to operate recursively on '/'"),
@@ -128,21 +122,21 @@ fn main() {
     }
 
     helpers::raise_fd_limit();     // deep trees need one descriptor per level
-    var display = ui::Display { quiet: o.quiet, dry: o.dry_run };
+    var display = ui::Display { quiet: o.quiet.value, dry: o.dry_run.value };
     var errors = 0;
     var targets: helpers::Target[>..] = [];
-    for p in o.paths {
+    for p in paths {
         match helpers::parse_target(p) {
             Ok t => {
                 let fd = helpers::open_path(if t.parent.len == 0 { "." } else { t.parent });
                 if fd >= 0 {
-                    let why = if o.protect { objection(fd, t.name) } else { "" };
+                    let why = if o.protect.value { objection(fd, t.name) } else { "" };
                     if why.len > 0 {
                         die(str("refusing to remove '", helpers::escaped(p), "': ", why,
                                 "\nsoftrm: use --no-protect to override this failsafe"));
                     }
                     targets.push(helpers::Target { fd: fd, parent: t.parent, name: t.name });
-                } else if !o.force || (fd != -helpers::ENOENT && fd != -helpers::ENOTDIR) {
+                } else if !o.force.value || (fd != -helpers::ENOENT && fd != -helpers::ENOTDIR) {
                     display.report_issue("", p, ui::Issue.Errno { code: -fd });
                     errors++;
                 }
@@ -151,13 +145,13 @@ fn main() {
         }
     }
 
-    let scanner = thread_spawn(engine::scan, copy(targets), o.force);
-    if !o.force && !o.dry_run && targets.len > 0 && helpers::is_tty(0) && helpers::is_tty(2) && !display.confirm(targets) {
+    let scanner = thread_spawn(engine::scan, copy(targets), o.force.value);
+    if !o.force.value && !o.dry_run.value && targets.len > 0 && helpers::is_tty(0) && helpers::is_tty(2) && !display.confirm(targets) {
         exit(1);
     }
-    var remover = engine::Remover { display: display, rate: o.rate, dry: o.dry_run, sized: o.size, errors: errors };
+    var remover = engine::Remover { display: display, rate: o.rate.value, dry: o.dry_run.value, sized: o.size.value, errors: errors };
     remover.run();
     thread_wait(scanner);
-    display.finish(remover.deleted, o.size, remover.bytes);
+    display.finish(remover.deleted, o.size.value, remover.bytes);
     exit(if remover.errors > 0 { 1 } else { 0 });
 }
