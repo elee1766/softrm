@@ -1,55 +1,28 @@
 // softrm: rm -rf with progress.
 //
-//   softrm   CLI parsing, safety failsafes, and entry point
+//   softrm   CLI definition (via goose-cli), safety failsafes, and entry point
 //   engine   scanner thread, packed Event..[] batches, pacer, and case-function remover
 //   ui       confirmation prompt, progress bar, errors, and summary
 //   helpers  inlined Linux syscalls (sys.h) and shared path/formatting utilities
 //
 // Build: goose build softrm.goose    Test: ./test.sh
 
+import cli from "github.com/elee1766/goose-cli@v0.1.0";
 import engine;
 import helpers;
 import os;
 import std;
 import ui;
 
-let USAGE = """
-    Usage: softrm [OPTION]... FILE...
-    Remove (unlink) the FILE(s), and directories recursively, showing progress.
-
-      -f, --force           ignore nonexistent files, never prompt
-      -n, --dry-run         count entries without removing them
-      -q, --quiet           suppress progress and summary
-      -r, -R, --recursive   ignored, for compatibility with rm
-      -s, --size            report the disk space freed, slightly slower
-          --rate=N          remove at most N entries per second
-          --no-protect      do not refuse protected files
-      -h, --help            display this help and exit
-
-    Prompts once before removing anything if run from a terminal.
-
-    Symbolic links are removed, never followed. Directories on a different file
-    system, mount or btrfs subvolume than their FILE are skipped.
-
-    Protected files are the home directory, the current directory, their parents,
-    mount points, and anything directly in / or /home.
-
-    To remove a file whose name starts with a '-', for example '-foo',
-    use one of these commands:
-      softrm -- -foo
-
-      softrm ./-foo
-    """;
-
 root struct Options {
-    paths: u8[:][>..] = [],
-    dry: bool = false,
-    force: bool = false,
-    protect: bool = true,
-    quiet: bool = false,
-    size: bool = false,
-    help: bool = false,
-    rate: i64 = 0,
+    force:   bool             = false,
+    dry_run: bool             = false,
+    quiet:   bool             = false,
+    rec:     bool             = false,
+    size:    bool             = false,
+    rate:    i64              = 0,
+    protect: bool             = true,
+    paths:   const u8[:][>..] = [],
 }
 
 struct ParentRule { path: const u8[:], reason: const u8[:] }
@@ -57,60 +30,6 @@ struct ParentRule { path: const u8[:], reason: const u8[:] }
 fn die(message: const u8[:]) {
     write_stderr(str("softrm: ", message, "\n"));
     exit(2);
-}
-
-// Returns what is wrong with the command line, or an empty string.
-fn parse(o: Options&, args: u8[:][:]) -> u8[>..] {
-    var i = 0;
-    while i < args.len {
-        let a = args[i];
-        i++;
-        if a == "--" {
-            for p in args[i..] { o.paths.push(p); }
-            break;
-        }
-        if a.len < 2 || a[0] != '-' {
-            o.paths.push(a);
-            continue;
-        }
-        if starts_with(a, "--") {
-            let flag, val, has_val = split_once(a[2..], '=');
-            if flag == "rate" {
-                var text = val;
-                if !has_val {
-                    if i == args.len { return str("option '--rate' requires an argument"); }
-                    text = args[i];
-                    i++;
-                }
-                let n, ok = parse_int(text);
-                if !ok || n < 1 { return str("invalid rate: '", text, "'"); }
-                o.rate = n;
-                continue;
-            }
-            if has_val { return str("unrecognized option '", a, "'"); }
-            if flag == "dry-run" { o.dry = true; }
-            else if flag == "force" { o.force = true; }
-            else if flag == "no-protect" { o.protect = false; }
-            else if flag == "quiet" { o.quiet = true; }
-            else if flag == "size" { o.size = true; }
-            else if flag == "help" { o.help = true; }
-            else if flag != "recursive" { return str("unrecognized option '", a, "'"); }
-            continue;
-        }
-        for c, at in a[1..] {
-            match c {
-                'n' => { o.dry = true; },
-                'f' => { o.force = true; },
-                'q' => { o.quiet = true; },
-                's' => { o.size = true; },
-                'h' => { o.help = true; },
-                'r', 'R' => {},
-                _ => { return str("invalid option -- '", a[at + 1..at + 2], "'"); },
-            }
-        }
-    }
-    if o.paths.len == 0 && !o.help { return str("missing operand"); }
-    return str("");
 }
 
 // ---- Failsafe protection (compared by dev/ino so symlinks and bind mounts cannot hide) ----
@@ -167,11 +86,36 @@ fn objection(parent: i32, name: const u8[:]) -> const u8[:] {
 }
 
 fn main() {
+    let app = cli::App {
+        name:  "softrm",
+        about: "Remove (unlink) the FILE(s), and directories recursively, showing progress.",
+        epilog: """
+            Prompts once before removing anything if run from a terminal.
+
+            Symbolic links are removed, never followed. Directories on a different file
+            system, mount or btrfs subvolume than their FILE are skipped.
+
+            Protected files are the home directory, the current directory, their parents,
+            mount points, and anything directly in / or /home.
+
+            To remove a file whose name starts with a '-', for example '-foo', use:
+              softrm -- -foo
+              softrm ./-foo
+            """,
+        ..
+    };
+    var meta: cli::Field[>..] = [];
+    meta.push(cli::Field { name: "force",   short: "f",  help: "ignore nonexistent files, never prompt", .. });
+    meta.push(cli::Field { name: "dry_run", short: "n",  help: "count entries without removing them", .. });
+    meta.push(cli::Field { name: "quiet",   short: "q",  help: "suppress progress and summary", .. });
+    meta.push(cli::Field { name: "rec",     short: "rR", long: "recursive", help: "ignored, for compatibility with rm", .. });
+    meta.push(cli::Field { name: "size",    short: "s",  help: "report the disk space freed, slightly slower", .. });
+    meta.push(cli::Field { name: "rate",    meta: "N",   help: "remove at most N entries per second", min_i64: 1, has_min: true, .. });
+    meta.push(cli::Field { name: "protect", neg_only: true, help: "do not refuse protected files", .. });
+    meta.push(cli::Field { name: "paths",   meta: "FILE", help: "files or directories to remove", rest: true, required: true, .. });
+
     var o = Options { .. };
-    let args = args();
-    let wrong = o.parse(args[1..]);
-    if wrong.len > 0 { die(str(wrong, "\nTry 'softrm --help' for more information.")); }
-    if o.help { print(USAGE); return; }
+    cli::run(app, meta, o);
 
     // Validate every path before opening or deleting anything.
     for p in o.paths {
@@ -184,7 +128,7 @@ fn main() {
     }
 
     helpers::raise_fd_limit();     // deep trees need one descriptor per level
-    var display = ui::Display { quiet: o.quiet, dry: o.dry };
+    var display = ui::Display { quiet: o.quiet, dry: o.dry_run };
     var errors = 0;
     var targets: helpers::Target[>..] = [];
     for p in o.paths {
@@ -208,10 +152,10 @@ fn main() {
     }
 
     let scanner = thread_spawn(engine::scan, copy(targets), o.force);
-    if !o.force && !o.dry && targets.len > 0 && helpers::is_tty(0) && helpers::is_tty(2) && !display.confirm(targets) {
+    if !o.force && !o.dry_run && targets.len > 0 && helpers::is_tty(0) && helpers::is_tty(2) && !display.confirm(targets) {
         exit(1);
     }
-    var remover = engine::Remover { display: display, rate: o.rate, dry: o.dry, sized: o.size, errors: errors };
+    var remover = engine::Remover { display: display, rate: o.rate, dry: o.dry_run, sized: o.size, errors: errors };
     remover.run();
     thread_wait(scanner);
     display.finish(remover.deleted, o.size, remover.bytes);

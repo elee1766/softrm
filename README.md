@@ -5,17 +5,18 @@
 ## Usage
 
 ```
-Usage: softrm [OPTION]... FILE...
+Usage: softrm [OPTIONS] <FILE>...
 Remove (unlink) the FILE(s), and directories recursively, showing progress.
 
-  -f, --force           ignore nonexistent files, never prompt
-  -n, --dry-run         count entries without removing them
-  -q, --quiet           suppress progress and summary
-  -r, -R, --recursive   ignored, for compatibility with rm
-  -s, --size            report the disk space freed, slightly slower
-      --rate=N          remove at most N entries per second
-      --no-protect      do not refuse protected files
-  -h, --help            display this help and exit
+  -f, --force                ignore nonexistent files, never prompt
+  -n, --dry-run              count entries without removing them
+  -q, --quiet                suppress progress and summary
+  -r, -R, --recursive        ignored, for compatibility with rm
+  -s, --size                 report the disk space freed, slightly slower
+      --rate <N>             remove at most N entries per second [default: 0]
+      --no-protect           do not refuse protected files
+      --completions <SHELL>  print shell completion script [bash|zsh|fish]
+  -h, --help                 display this help and exit
 ```
 
 To remove a file whose name starts with `-`, use `softrm -- -foo` or `softrm ./-foo`.
@@ -34,7 +35,7 @@ To remove a file whose name starts with `-`, use `softrm -- -foo` or `softrm ./-
 
 | File | Role |
 | --- | --- |
-| `softrm.goose` | CLI parsing, safety failsafes, and entry point |
+| `softrm.goose` | CLI definition (via [goose-cli](https://github.com/elee1766/goose-cli)), safety failsafes, and entry point |
 | `engine.goose` | Background scanner, packed `Event..[]` batches, pacer, and case-function remover |
 | `ui.goose` | Confirmation prompt, progress bar, errors, and summary |
 | `helpers.goose`, `sys.h` | Inlined Linux syscall wrappers (`openat`, `getdents64`, `statx`, `unlinkat`) and shared path/formatting utilities |
